@@ -24,10 +24,10 @@ jobs:
       - name: install
         run: npm install --no-audit --no-fund
       - name: optional BD tunnel (OpenVPN)
-        if: ${{ secrets.OVPN_CONFIG != '' }}
         env:
           OVPN_CONFIG: ${{ secrets.OVPN_CONFIG }}
         run: |
+          if [ -z "$OVPN_CONFIG" ]; then echo 'no OVPN_CONFIG, skipping tunnel'; exit 0; fi
           echo "$OVPN_CONFIG" > /tmp/bd.ovpn
           chmod 600 /tmp/bd.ovpn
           sudo apt-get update -qq && sudo apt-get install -y -qq openvpn >/dev/null
