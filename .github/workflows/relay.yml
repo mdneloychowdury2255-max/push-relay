@@ -23,6 +23,18 @@ jobs:
           node-version: "20"
       - name: install
         run: npm install --no-audit --no-fund
+      - name: optional BD tunnel (OpenVPN)
+        if: ${{ secrets.OVPN_CONFIG != '' }}
+        env:
+          OVPN_CONFIG: ${{ secrets.OVPN_CONFIG }}
+        run: |
+          echo "$OVPN_CONFIG" > /tmp/bd.ovpn
+          chmod 600 /tmp/bd.ovpn
+          sudo apt-get update -qq && sudo apt-get install -y -qq openvpn >/dev/null
+          sudo openvpn --config /tmp/bd.ovpn --daemon --log /tmp/ovpn.log
+          sleep 10
+          echo "egress: $(curl -s -m 8 https://api.ipify.org || echo none)"
+          sudo tail -5 /tmp/ovpn.log || true
       - name: listen
         env:
           CREDS_JSON: ${{ secrets.CREDS_JSON }}
