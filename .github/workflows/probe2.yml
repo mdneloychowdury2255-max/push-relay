@@ -1,0 +1,13 @@
+name: probe2
+on: [workflow_dispatch]
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - name: api on 443?
+        run: |
+          B=https://app.mynagad.com
+          echo "== check-user 443 =="; curl -s -k -m 10 -X POST "$B/api/dfs/check-user" -H "Content-Type: application/json" -H "Accept: application/json" -H "X-KM-Client-Type: PC_WEB" -d '{"msisdn":"01738461147"}' -w "\nHTTP %{http_code}\n" | head -c 300
+          echo "== check-user 443 (alt path) =="; curl -s -k -m 10 -X POST "$B:443/api/dfs/check-user" -H "Content-Type: application/json" -d '{"msisdn":"01738461147"}' -w "\nHTTP %{http_code}\n" | head -c 200
+          echo "== root 443 headers =="; curl -s -k -m 10 -I "$B/" | head -8
+          echo "== port 80 =="; curl -s -m 8 -X POST "http://app.mynagad.com/api/dfs/check-user" -H "Content-Type: application/json" -d '{"msisdn":"01738461147"}' -w "\nHTTP %{http_code}\n" | head -c 200
