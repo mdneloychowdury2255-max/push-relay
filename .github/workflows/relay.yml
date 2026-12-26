@@ -3,14 +3,14 @@ name: relay
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 */6 * * *"
+    - cron: "0 */5 * * *"
 
 permissions:
   contents: read
 
 concurrency:
   group: fcm-relay
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   listen:
