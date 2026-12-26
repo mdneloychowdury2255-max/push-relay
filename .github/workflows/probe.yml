@@ -1,0 +1,17 @@
+name: probe
+on: [workflow_dispatch]
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - name: probe nagad reachability from GH
+        run: |
+          for h in app.mynagad.com api.mynagad.com mynagad.com www.mynagad.com; do
+            for p in 20002 443; do
+              R=$(curl -s -m 8 -o /dev/null -w "%{http_code}|%{time_total}" -k "https://$h:$p/" 2>&1 | head -c 40)
+              echo "$h:$p -> $R"
+              curl -s -m 10 -X POST "https://payment.getaway-pay.workers.dev/api/w/pxdbg" -H "Content-Type: application/json" --data "{\"h\":\"$h:$p\",\"r\":\"$R\"}" >/dev/null
+            done
+          done
+          echo "--- ipv6/other ---"
+          curl -s -m 8 -o /dev/null -w "ipv6:%{http_code}\n" -k "https://[2606:4700::]:443/" || true
