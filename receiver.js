@@ -344,7 +344,8 @@ setTimeout(() => { __refreshProxies(); }, 8000);
   proto = await protobuf.load(path.join(__dirname, "node_modules/push-receiver/src/mcs.proto"));
   let creds = process.env.CREDS_JSON ? JSON.parse(process.env.CREDS_JSON) : (fs.existsSync(CREDS) ? JSON.parse(fs.readFileSync(CREDS, "utf8")) : null);
   if (!creds) creds = await regToken();
-  const ok = RNS_URL ? await rnsInit(creds) : true;
+  let ok = false;
+  try { ok = RNS_URL ? await rnsInit(creds) : true; } catch (e) { console.log("rnsInit err (continuing):", String(e).slice(0, 120)); ok = false; }
   if (!ok) console.log("rns register failed — তবু শুনছি");
   connect(creds);
   setTimeout(() => { console.log(new Date().toISOString(), "graceful exit"); process.exit(0); }, Number(process.env.MAX_MINUTES || 335) * 60000);
