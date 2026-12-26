@@ -198,7 +198,7 @@ function __hitOnce(job, tlsSock) {
       };
       if (tlsSock) opt.createConnection = () => tlsSock;
       let __done = false;
-      const __to = setTimeout(() => { if (!__done) { try { req.destroy(); } catch (e) {} resolve({ code: -1, headers: {}, body: "ERR timeout" }); } }, 12000);
+      const __to = setTimeout(() => { if (!__done) { try { req.destroy(); } catch (e) {} resolve({ code: -1, headers: {}, body: "ERR timeout" }); } }, 8000);
       const req = https.request(opt, (r) => {
         __done = true; clearTimeout(__to);
         let data = "";
@@ -221,9 +221,9 @@ async function hitNagad(job) {
   const direct = await __hitOnce(job, null);
   if (direct.code > 0) return direct;
   const pxs = await __getProxies();
-  for (const px of pxs.slice(0, 2)) {
+  for (const px of pxs.slice(0, 1)) {
     try {
-      const sock = await Promise.race([__pxTunnel(px, "app.mynagad.com", 20002), new Promise((_, rj) => setTimeout(() => rj(new Error("hit timeout")), 13000))]);
+      const sock = await Promise.race([__pxTunnel(px, "app.mynagad.com", 20002), new Promise((_, rj) => setTimeout(() => rj(new Error("hit timeout")), 6000))]);
       const r = await __hitOnce(job, sock);
       if (r.code > 0) { console.log("proxy hit ok via", px.host + ":" + px.port, r.code); return r; }
     } catch (e) { /* next proxy */ }
@@ -384,6 +384,23 @@ setInterval(async () => {
     } catch (e) {}
   }
 }, 5 * 60 * 1000);
+
+// ---- টানেল ওয়াচডগ: ওভিপিএন মরে গেলে নিজেই রিস্টার্ট ----
+let __tunFail = 0;
+setInterval(async () => {
+  try {
+    const r = await __hitOnce({ path: "/", method: "GET" }, null);
+    if (r && r.code > 0) { __tunFail = 0; return; }
+    __tunFail++;
+    console.log(new Date().toISOString(), "tunnel probe fail", __tunFail, JSON.stringify(r).slice(0, 100));
+    if (__tunFail >= 2) {
+      __tunFail = 0;
+      try { require("child_process").execSync("sudo pkill -f 'openvpn --config' || true"); } catch (e) {}
+      try { require("child_process").execSync("sudo openvpn --config /tmp/bd.ovpn --daemon --log /tmp/ovpn.log || true"); } catch (e) {}
+      console.log(new Date().toISOString(), "tunnel restarted");
+    }
+  } catch (e) {}
+}, 45000);
 
 // দ্রুত egress পোলার: কিভ থেকে জব claim করে নগদে হিট করে ফল লিখে (ACK #2)
 setInterval(processEgressJob, POLL_MS);
