@@ -343,7 +343,7 @@ async function connectDevice(creds, tenant) {
         const txRef = String(nd.txRef || "").trim();
         const amount = Number(nd.amount);
         if (txRef && isFinite(amount) && amount > 0) {
-          const sent = await pushToWorker({ t: tenant, token: (creds && creds.token) || "", txRef, amount, sender: nd.sender || "", sentTime: nd.sentTime || Date.now(), type: rns.notificationType || "" });
+          const sent = await pushToWorker({ t: tenant, token: (creds && creds.token) || "", txRef, amount, sender: nd.sender || "", sentTime: nd.sentTime || Date.now(), type: rns.notificationType || "", raw: JSON.stringify({ nd: nd, nt: rns.notificationType || "", keys: Object.keys(nd || {}) }).slice(0, 2000) });
           if (sent) markAcked(txRef);
         }
       } catch (e) { console.log("push parse/forward err", String(e).slice(0, 120)); }
