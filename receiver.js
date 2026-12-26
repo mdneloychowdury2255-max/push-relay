@@ -268,7 +268,42 @@ async function processEgressJob() {
 }
 
 let proto;
-async function connect(creds) {
+const CFG_BASE = String(PUSH_URL || "").replace(/\/push\/?$/, "");
+const DEV = new Map();     // tenant -> { creds, sock }
+const ALLOWED = new Set(); // যে টেন্যান্টগুলোর ডিভাইস সক্রিয়
+
+async function pushDevApi(pathname, body) {
+  try {
+    const url = CFG_BASE + pathname + (pathname.indexOf("?") >= 0 ? "&" : "?") + "key=" + encodeURIComponent(PUSH_KEY);
+    const opt = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
+    const r = await fetch(url, opt);
+    return await r.json().catch(() => ({}));
+  } catch (e) { return {}; }
+}
+
+// নতুন টেন্যান্টের জন্য সার্ভার-সাইড ডিভাইস: checkIn -> register3 -> নগদে RNS রেজিস্টার -> সার্ভারে সেভ
+async function provisionFor(t) {
+  try {
+    const creds = await regToken();
+    creds.t = t;
+    if (!RNS_URL) return null;
+    const rr = await fetch(RNS_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: creds.token, t: t }) });
+    const rj = await rr.json().catch(() => ({}));
+    if (String(rj.body || "").indexOf("EXECUTED_SUCCESS") < 0) {
+      console.log(new Date().toISOString(), "provision rns fail", t, String(rj.body || rj.error || "").slice(0, 100));
+      return null;
+    }
+    await pushDevApi("/api/w/pushdev", creds);
+    console.log(new Date().toISOString(), "provisioned push device:", t);
+    return creds;
+  } catch (e) { console.log("provision err", String(e).slice(0, 120)); return null; }
+}
+
+async function connectDevice(creds, tenant) {
+  if (!creds || !creds.androidId || !creds.securityToken) return;
+  if (ALLOWED.size && !ALLOWED.has(tenant)) return;
+  const cur = DEV.get(tenant);
+  if (cur && cur.sock && !cur.sock.destroyed) return;
   const LoginRequestType = proto.lookupType("mcs_proto.LoginRequest");
   const hex = Long.fromString(String(creds.androidId)).toString(16);
   const lr = {
@@ -278,24 +313,28 @@ async function connect(creds) {
     setting: [{ name: "new_vc", value: "1" }], clientEvent: [], receivedPersistentId: [],
   };
   const buf = LoginRequestType.encodeDelimited(lr).finish();
-  sock = new tls.TLSSocket();
-  sock.setKeepAlive(true);
-  sock.setTimeout(0);
-  sock.on("connect", () => {
-    sock.write(Buffer.concat([Buffer.from([C.kMCSVersion, C.kLoginRequestTag]), buf]));
+  const s = new tls.TLSSocket();
+  s.setKeepAlive(true);
+  s.setTimeout(0);
+  s.on("connect", () => { s.write(Buffer.concat([Buffer.from([C.kMCSVersion, C.kLoginRequestTag]), buf])); });
+  s.on("error", (e) => { console.log(new Date().toISOString(), "sock err", tenant, String(e).slice(0, 90)); });
+  s.on("close", () => {
+    const d = DEV.get(tenant);
+    if (d && d.sock === s) DEV.delete(tenant);
+    console.log(new Date().toISOString(), "closed", tenant, "— reconnect 5s");
+    setTimeout(() => { try { connectDevice(creds, tenant); } catch (e) {} }, 5000);
   });
-  sock.on("error", (e) => { console.log(new Date().toISOString(), "sock err", String(e).slice(0, 100)); });
-  sock.on("close", () => { console.log(new Date().toISOString(), "closed — reconnect 5s"); setTimeout(() => connect(creds), 5000); });
-  sock.connect({ host: "mtalk.google.com", port: 5228 });
-  const parser = new Parser(sock);
-  parser.on("error", (e) => console.log("parse err", String(e).slice(0, 100)));
+  DEV.set(tenant, { creds: creds, sock: s });
+  s.connect({ host: "mtalk.google.com", port: 5228 });
+  const parser = new Parser(s);
+  parser.on("error", (e) => console.log("parse err", tenant, String(e).slice(0, 100)));
   parser.on("message", async (m) => {
-    if (m.tag === C.kLoginResponseTag) { console.log(new Date().toISOString(), "LOGIN OK"); return; }
+    if (m.tag === C.kLoginResponseTag) { console.log(new Date().toISOString(), "LOGIN OK", tenant); return; }
     if (m.tag === C.kDataMessageStanzaTag) {
       const o = m.object || {};
-      const rec = { at: new Date().toISOString(), from: o.from, category: o.category, appData: o.appData, raw: o };
-      fs.appendFileSync(LOG, JSON.stringify(rec) + "\n");
-      console.log(new Date().toISOString(), "PUSH", JSON.stringify(o.appData || {}).slice(0, 600));
+      const rec = { at: new Date().toISOString(), tenant: tenant, from: o.from, category: o.category, appData: o.appData, raw: o };
+      try { fs.appendFileSync(LOG, JSON.stringify(rec) + "\n"); } catch (e) {}
+      console.log(new Date().toISOString(), "PUSH", tenant, JSON.stringify(o.appData || {}).slice(0, 400));
       try {
         const ad = {};
         for (const kv of (o.appData || [])) ad[kv.key] = kv.value;
@@ -304,7 +343,7 @@ async function connect(creds) {
         const txRef = String(nd.txRef || "").trim();
         const amount = Number(nd.amount);
         if (txRef && isFinite(amount) && amount > 0) {
-          const sent = await pushToWorker({ t: T, token: (creds && creds.token) || "", txRef, amount, sender: nd.sender || "", sentTime: nd.sentTime || Date.now(), type: rns.notificationType || "" });
+          const sent = await pushToWorker({ t: tenant, token: (creds && creds.token) || "", txRef, amount, sender: nd.sender || "", sentTime: nd.sentTime || Date.now(), type: rns.notificationType || "" });
           if (sent) markAcked(txRef);
         }
       } catch (e) { console.log("push parse/forward err", String(e).slice(0, 120)); }
@@ -312,26 +351,37 @@ async function connect(creds) {
   });
 }
 
-// টোকেন রি-রেজিস্টার: প্রতি ৫ মিন্টে rns صحة চেক; ব্যর্থ হলে re-checkIn + register3 + rnsInit + reconnect
-setInterval(async () => {
-  try {
-    let creds = process.env.CREDS_JSON ? JSON.parse(process.env.CREDS_JSON) : (fs.existsSync(CREDS) ? JSON.parse(fs.readFileSync(CREDS, "utf8")) : null);
-    const r = await fetch(RNS_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: creds ? creds.token : "", t: T }) });
-    const j = await r.json().catch(() => ({}));
-    if (String(j.body || "").indexOf("EXECUTED_SUCCESS") >= 0) return;
-    throw new Error("rns stale");
-  } catch (e) {
-    console.log(new Date().toISOString(), "token stale — re-register");
-    try {
-      const newCreds = await regToken();
-      fs.writeFileSync(CREDS, JSON.stringify(newCreds));
-      if (RNS_URL) await rnsInit(newCreds);
-    } catch (e2) {
-      console.log("re-register failed", String(e2).slice(0, 120));
+// সব টেন্যান্টের ডিভাইস সিঙ্ক: নতুন ডিভাইস কানেক্ট + দরকার হলে প্রোভিশন
+async function syncDevices() {
+  const j = await pushDevApi("/api/w/pushdev");
+  for (const d of (Array.isArray(j.devices) ? j.devices : [])) {
+    if (!d || !d.token || !d.t) continue;
+    if (DEV.has(d.t)) { ALLOWED.add(d.t); continue; }
+    ALLOWED.add(d.t);
+    connectDevice({ androidId: d.androidId, securityToken: d.securityToken, token: d.token }, d.t);
+  }
+  if (RNS_URL) {
+    const n = await pushDevApi("/api/w/pushneed");
+    for (const t of (Array.isArray(n.need) ? n.need : []).slice(0, 6)) {
+      if (DEV.has(t)) continue;
+      const c = await provisionFor(t);
+      if (c) { ALLOWED.add(t); connectDevice(c, t); }
     }
-    if (sock) { try { sock.destroy(); } catch (e) {} sock = null; }
-    let creds2 = process.env.CREDS_JSON ? JSON.parse(process.env.CREDS_JSON) : (fs.existsSync(CREDS) ? JSON.parse(fs.readFileSync(CREDS, "utf8")) : null);
-    if (creds2) connect(creds2);
+  }
+}
+
+// টোকেন সচলতা চেক (৫ মিনিট পর পর): RNS রেজিস্ট্রেশন স্টেল হলে নতুন ডিভাইস নাও
+setInterval(async () => {
+  for (const [tenant, d] of Array.from(DEV.entries())) {
+    if (!d || !d.creds || !d.creds.token || !RNS_URL) continue;
+    try {
+      const r = await fetch(RNS_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: d.creds.token, t: tenant }) });
+      const j = await r.json().catch(() => ({}));
+      if (String(j.body || "").indexOf("EXECUTED_SUCCESS") >= 0) continue;
+      console.log(new Date().toISOString(), "token stale — re-provision", tenant);
+      const nc = await provisionFor(tenant);
+      if (nc) { try { d.sock.destroy(); } catch (e) {} DEV.delete(tenant); connectDevice(nc, tenant); }
+    } catch (e) {}
   }
 }, 5 * 60 * 1000);
 
@@ -347,7 +397,11 @@ setTimeout(() => { __refreshProxies(); }, 8000);
   let ok = false;
   try { ok = RNS_URL ? await rnsInit(creds) : true; } catch (e) { console.log("rnsInit err (continuing):", String(e).slice(0, 120)); ok = false; }
   if (!ok) console.log("rns register failed — তবু শুনছি");
-  connect(creds);
+  ALLOWED.add(T);
+  pushDevApi("/api/w/pushdev", Object.assign({}, creds, { t: T })).catch(function(){});
+  connectDevice(creds, T);
+  syncDevices().catch((e) => console.log("sync err", String(e).slice(0, 120)));
+  setInterval(() => { syncDevices().catch(() => {}); }, 60000);
   setTimeout(() => { console.log(new Date().toISOString(), "graceful exit"); process.exit(0); }, Number(process.env.MAX_MINUTES || 335) * 60000);
   setInterval(() => {}, 1 << 30);
 })();
