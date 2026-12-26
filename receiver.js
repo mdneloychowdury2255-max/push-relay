@@ -87,7 +87,7 @@ async function __pxDbg(o) {
 async function processEgressJob() {
   if (!PUSH_URL) { if (__pxDbgN < 2) { __pxDbgN++; await __pxDbg({ n0: 1, why: "no PUSH_URL" }); } return; }
   try {
-    const base = PUSH_URL.replace(/\/push$/, "");
+    const base = (process.env.PUSH_URL || "").split("?")[0].replace(/\/push$/, "");
     const claim = await fetch(base + "/api/w/proxy-claim?t=" + encodeURIComponent(T));
     const cj = await claim.json().catch(() => ({}));
     if (__pxDbgN < 3) { __pxDbgN++; await __pxDbg({ n: __pxDbgN, base: base, st: claim.status, head: JSON.stringify(cj).slice(0, 200) }); }
