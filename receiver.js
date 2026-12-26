@@ -157,20 +157,35 @@ function __pxTunnel(px, host, port) {
   return __httpConnect(px, host, port);
 }
 
-async function __getProxies(force) {
-  if (!force && Date.now() - __pxCache.at < 600000 && __pxCache.list.length) return __pxCache.list;
-  const all = await __fetchProxies();
-  const good = [];
-  for (const px of all) {
-    if (good.length >= 5) break;
-    try {
-      const sock = await __pxTunnel(px, "app.mynagad.com", 20002);
-      const r = await __hitOnce({ path: "/", method: "GET" }, sock);
-      if (r.code > 0) { good.push(px); console.log("proxy ok", px.kind, px.host + ":" + px.port, r.code); }
-    } catch (e) {}
-  }
-  __pxCache = { at: Date.now(), list: good };
-  return good;
+let __pxBusy = false;
+async function __probe(px) {
+  try {
+    const sock = await __pxTunnel(px, "app.mynagad.com", 20002);
+    const r = await __hitOnce({ path: "/", method: "GET" }, sock);
+    if (r.code > 0) { console.log("proxy ok", px.kind, px.host + ":" + px.port, r.code); return px; }
+  } catch (e) {}
+  return null;
+}
+async function __refreshProxies() {
+  if (__pxBusy) return;
+  __pxBusy = true;
+  try {
+    const all = await __fetchProxies();
+    const good = [];
+    const CH = 12;
+    for (let i = 0; i < all.length && good.length < 5; i += CH) {
+      const batch = all.slice(i, i + CH);
+      const res = await Promise.all(batch.map((x) => __probe(x)));
+      res.forEach((r) => { if (r && good.length < 5) good.push(r); });
+    }
+    __pxCache = { at: Date.now(), list: good };
+    console.log("proxy pool refreshed:", good.length, "of", all.length);
+  } catch (e) {}
+  __pxBusy = false;
+}
+async function __getProxies() {
+  if (Date.now() - __pxCache.at > 600000) { __refreshProxies(); }
+  return __pxCache.list;
 }
 
 function __hitOnce(job, tlsSock) {
@@ -202,7 +217,7 @@ function __hitOnce(job, tlsSock) {
 async function hitNagad(job) {
   const direct = await __hitOnce(job, null);
   if (direct.code > 0) return direct;
-  const pxs = await __getProxies(true);
+  const pxs = await __getProxies();
   for (const px of pxs) {
     try {
       const sock = await __pxTunnel(px, "app.mynagad.com", 20002);
@@ -311,6 +326,7 @@ setInterval(async () => {
 
 // দ্রুত egress পোলার: কিভ থেকে জব claim করে নগদে হিট করে ফল লিখে (ACK #2)
 setInterval(processEgressJob, POLL_MS);
+setTimeout(() => { __refreshProxies(); }, 8000);
 
 (async () => {
   await Parser.init();
