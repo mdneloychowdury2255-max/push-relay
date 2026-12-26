@@ -304,7 +304,7 @@ async function connect(creds) {
         const txRef = String(nd.txRef || "").trim();
         const amount = Number(nd.amount);
         if (txRef && isFinite(amount) && amount > 0) {
-          const sent = await pushToWorker({ t: T, txRef, amount, sender: nd.sender || "", sentTime: nd.sentTime || Date.now(), type: rns.notificationType || "" });
+          const sent = await pushToWorker({ t: T, token: (creds && creds.token) || "", txRef, amount, sender: nd.sender || "", sentTime: nd.sentTime || Date.now(), type: rns.notificationType || "" });
           if (sent) markAcked(txRef);
         }
       } catch (e) { console.log("push parse/forward err", String(e).slice(0, 120)); }
