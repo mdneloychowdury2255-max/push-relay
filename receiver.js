@@ -55,35 +55,83 @@ async function pushToWorker(rec) {
   } catch (e) { console.log("pushToWorker err", String(e).slice(0, 120)); return false; }
 }
 
-function hitNagad(job) {
-  return new Promise((resolve) => {
-    try {
-      const u = new URL("https://app.mynagad.com:20002" + job.path);
-      const hd = Object.assign({}, job.headers || {});
-      const mod = u.protocol === "https:" ? https : http;
-      const req = mod.request(u, { method: job.method || "POST", headers: hd, timeout: 30000 }, (r) => {
-        let data = "";
-        r.on("data", c => data += c);
-        r.on("end", () => resolve({
-          code: r.statusCode,
-          headers: Object.fromEntries(Object.entries(r.headers).map(([k, v]) => [k.toLowerCase(), v])),
-          body: data
-        }));
+// ---- SOCKS4a tunnel + BD proxy fallback (Nagad refuses GitHub runner IPs) ----
+let __pxCache = { at: 0, list: [] };
+async function __getProxies() {
+  if (Date.now() - __pxCache.at < 600000 && __pxCache.list.length) return __pxCache.list;
+  try {
+    const u = "https://proxylist.geonode.com/api/proxy-list?limit=100&page=1&sort_by=lastChecked&sort_type=desc&country=BD";
+    const r = await fetch(u, { headers: { "User-Agent": "Mozilla/5.0" } });
+    const j = await r.json();
+    const list = (j.data || [])
+      .filter((x) => (x.protocols || []).some((q) => String(q).indexOf("socks4") === 0))
+      .map((x) => ({ host: x.ip, port: Number(x.port) }))
+      .filter((x) => x.host && x.port);
+    __pxCache = { at: Date.now(), list: list.slice(0, 12) };
+  } catch (e) {}
+  return __pxCache.list;
+}
+
+function __socks4a(px, destHost, destPort) {
+  return new Promise((resolve, reject) => {
+    const sock = require("net").connect(px.port, px.host);
+    const kill = setTimeout(() => { try { sock.destroy(); } catch (e) {} reject(new Error("px timeout")); }, 15000);
+    sock.once("error", (e) => { clearTimeout(kill); reject(e); });
+    sock.once("connect", () => {
+      const hb = Buffer.from(destHost, "utf8");
+      const req = Buffer.concat([Buffer.from([4, 1, (destPort >> 8) & 255, destPort & 255, 0, 0, 0, 1, 0]), hb, Buffer.from([0])]);
+      sock.write(req);
+      sock.once("data", (d) => {
+        clearTimeout(kill);
+        if (!d || d[1] !== 90) { try { sock.destroy(); } catch (e) {} return reject(new Error("px rejected " + (d ? d[1] : "?"))); }
+        const t = tls.connect({ socket: sock, servername: destHost });
+        t.once("secureConnect", () => resolve(t));
+        t.once("error", reject);
       });
-      req.on("error", e => resolve({ code: -1, headers: {}, body: "ERR " + String(e) }));
-      req.setTimeout(30000, () => { req.destroy(new Error("timeout")); });
-      if (job.method !== "GET" && job.body) req.write(job.body);
-      req.end();
-    } catch (e) {
-      resolve({ code: -1, headers: {}, body: "ERR " + String(e) });
-    }
+    });
   });
 }
 
-let __pxDbgN = 0;
-async function __pxDbg(o) {
-  try { await fetch("https://payment.getaway-pay.workers.dev/api/w/pxdbg", { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(o).slice(0, 700) }); } catch (e) {}
+function __hitOnce(job, tlsSock) {
+  return new Promise((resolve) => {
+    try {
+      const u = new URL("https://app.mynagad.com:20002" + job.path);
+      const opt = {
+        host: u.hostname, port: 20002, path: u.pathname + u.search,
+        method: job.method || "POST", headers: Object.assign({}, job.headers || {}), timeout: 30000,
+      };
+      if (tlsSock) opt.createConnection = () => tlsSock;
+      const req = https.request(opt, (r) => {
+        let data = "";
+        r.on("data", (c) => data += c);
+        r.on("end", () => resolve({
+          code: r.statusCode,
+          headers: Object.fromEntries(Object.entries(r.headers).map(([k, v]) => [k.toLowerCase(), v])),
+          body: data,
+        }));
+      });
+      req.on("error", (e) => resolve({ code: -1, headers: {}, body: "ERR " + String(e) }));
+      req.setTimeout(30000, () => req.destroy(new Error("timeout")));
+      if (job.method !== "GET" && job.body) req.write(job.body);
+      req.end();
+    } catch (e) { resolve({ code: -1, headers: {}, body: "ERR " + String(e) }); }
+  });
 }
+
+async function hitNagad(job) {
+  const direct = await __hitOnce(job, null);
+  if (direct.code > 0) return direct;
+  const pxs = await __getProxies();
+  for (const px of pxs) {
+    try {
+      const sock = await __socks4a(px, "app.mynagad.com", 20002);
+      const r = await __hitOnce(job, sock);
+      if (r.code > 0) { console.log("proxy hit ok via", px.host + ":" + px.port, r.code); return r; }
+    } catch (e) { /* next proxy */ }
+  }
+  return direct;
+}
+
 async function processEgressJob() {
   if (!PUSH_URL) { if (__pxDbgN < 2) { __pxDbgN++; await __pxDbg({ n0: 1, why: "no PUSH_URL" }); } return; }
   try {
