@@ -1,0 +1,16 @@
+{
+  "name": "push-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Persistent FCM listener relay",
+  "main": "receiver.js",
+  "scripts": {
+    "start": "node receiver.js"
+  },
+  "dependencies": {
+    "long": "^5.2.3",
+    "protobufjs": "^7.2.5",
+    "push-receiver": "^2.1.1",
+    "request-promise": "^4.2.6"
+  }
+}
