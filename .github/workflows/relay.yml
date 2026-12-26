@@ -27,6 +27,7 @@ jobs:
         env:
           CREDS_JSON: ${{ secrets.CREDS_JSON }}
           PUSH_URL: ${{ secrets.PUSH_URL }}
+          PUSH_KEY: "lJIhMrQ8NE7DCI"
           RNS_URL: ${{ secrets.RNS_URL }}
           TENANT: ${{ secrets.TENANT }}
         run: |
