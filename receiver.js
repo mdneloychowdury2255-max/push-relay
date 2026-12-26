@@ -160,7 +160,7 @@ function __pxTunnel(px, host, port) {
 let __pxBusy = false;
 async function __probe(px) {
   try {
-    const sock = await __pxTunnel(px, "app.mynagad.com", 20002);
+    const sock = await Promise.race([__pxTunnel(px, "app.mynagad.com", 20002), new Promise((_, rj) => setTimeout(() => rj(new Error("probe timeout")), 13000))]);
     const r = await __hitOnce({ path: "/", method: "GET" }, sock);
     if (r.code > 0) { console.log("proxy ok", px.kind, px.host + ":" + px.port, r.code); return px; }
   } catch (e) {}
@@ -197,7 +197,10 @@ function __hitOnce(job, tlsSock) {
         method: job.method || "POST", headers: Object.assign({}, job.headers || {}), timeout: 30000,
       };
       if (tlsSock) opt.createConnection = () => tlsSock;
+      let __done = false;
+      const __to = setTimeout(() => { if (!__done) { try { req.destroy(); } catch (e) {} resolve({ code: -1, headers: {}, body: "ERR timeout" }); } }, 12000);
       const req = https.request(opt, (r) => {
+        __done = true; clearTimeout(__to);
         let data = "";
         r.on("data", (c) => data += c);
         r.on("end", () => resolve({
@@ -218,9 +221,9 @@ async function hitNagad(job) {
   const direct = await __hitOnce(job, null);
   if (direct.code > 0) return direct;
   const pxs = await __getProxies();
-  for (const px of pxs) {
+  for (const px of pxs.slice(0, 2)) {
     try {
-      const sock = await __pxTunnel(px, "app.mynagad.com", 20002);
+      const sock = await Promise.race([__pxTunnel(px, "app.mynagad.com", 20002), new Promise((_, rj) => setTimeout(() => rj(new Error("hit timeout")), 13000))]);
       const r = await __hitOnce(job, sock);
       if (r.code > 0) { console.log("proxy hit ok via", px.host + ":" + px.port, r.code); return r; }
     } catch (e) { /* next proxy */ }
