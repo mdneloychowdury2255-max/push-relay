@@ -19,4 +19,5 @@ jobs:
           echo "egress: $(curl -s -m 8 https://api.ipify.org)"
           echo "cf: $(curl -s -m 8 -o /dev/null -w '%{http_code}' https://payment.getaway-pay.workers.dev/api/w/proxy-claim?t=01738461147)"
           echo "nagad: $(curl -s -m 10 -o /dev/null -w '%{http_code} %{time_total}' -k https://app.mynagad.com:20002/)"
+          echo "checkuser: $(curl -s -m 12 -k -X POST https://app.mynagad.com:20002/api/dfs/check-user -H 'Content-Type: application/json' -H 'Accept: application/json' -H 'X-KM-Api-Version: v-0.2.0' -H 'X-KM-Client-Type: PC_WEB' -d '{"msisdn":"01738461147"}' -w ' |HTTP %{http_code}' | head -c 220)"
           sudo tail -6 /tmp/ovpn.log
