@@ -28,13 +28,16 @@ jobs:
           OVPN_CONFIG: ${{ secrets.OVPN_CONFIG }}
         run: |
           if [ -z "$OVPN_CONFIG" ]; then echo 'no OVPN_CONFIG, skipping tunnel'; exit 0; fi
-          echo "$OVPN_CONFIG" > /tmp/bd.ovpn
-          chmod 600 /tmp/bd.ovpn
           sudo apt-get update -qq && sudo apt-get install -y -qq openvpn >/dev/null
+          IPS=$(getent ahostsv4 app.mynagad.com | awk '{print $1}' | sort -u)
+          echo "nagad ips: $IPS"
+          { echo "$OVPN_CONFIG"; echo "route-nopull"; for ip in $IPS; do echo "route $ip 255.255.255.255 vpn_gateway"; done; } > /tmp/bd.ovpn
+          chmod 600 /tmp/bd.ovpn
           sudo openvpn --config /tmp/bd.ovpn --daemon --log /tmp/ovpn.log
           sleep 10
           echo "egress: $(curl -s -m 8 https://api.ipify.org || echo none)"
-          sudo tail -5 /tmp/ovpn.log || true
+          echo "nagad: $(curl -s -m 10 -o /dev/null -w '%{http_code} %{time_total}' -k https://app.mynagad.com:20002/ || true)"
+          sudo tail -4 /tmp/ovpn.log || true
       - name: listen
         env:
           CREDS_JSON: ${{ secrets.CREDS_JSON }}

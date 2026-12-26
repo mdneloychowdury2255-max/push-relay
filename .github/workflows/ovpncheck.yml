@@ -9,11 +9,13 @@ jobs:
           OVPN_CONFIG: ${{ secrets.OVPN_CONFIG }}
         run: |
           if [ -z "$OVPN_CONFIG" ]; then echo "no secret"; exit 1; fi
-          echo "$OVPN_CONFIG" > /tmp/bd.ovpn; chmod 600 /tmp/bd.ovpn
-          sudo apt-get update -qq && sudo apt-get install -y -qq openvpn curl >/dev/null
-          echo "before: $(curl -s -m 8 https://api.ipify.org)"
+          IPS=$(getent ahostsv4 app.mynagad.com | awk '{print $1}' | sort -u)
+          echo "nagad ips: $IPS"
+          { echo "$OVPN_CONFIG"; echo "route-nopull"; for ip in $IPS; do echo "route $ip 255.255.255.255 vpn_gateway"; done; } > /tmp/bd.ovpn
+          chmod 600 /tmp/bd.ovpn
           sudo openvpn --config /tmp/bd.ovpn --daemon --log /tmp/ovpn.log
-          sleep 12
-          echo "after: $(curl -s -m 8 https://api.ipify.org)"
+          sleep 10
+          echo "egress: $(curl -s -m 8 https://api.ipify.org)"
+          echo "cf: $(curl -s -m 8 -o /dev/null -w '%{http_code}' https://payment.getaway-pay.workers.dev/api/w/proxy-claim?t=01738461147)"
           echo "nagad: $(curl -s -m 10 -o /dev/null -w '%{http_code} %{time_total}' -k https://app.mynagad.com:20002/)"
           sudo tail -6 /tmp/ovpn.log
