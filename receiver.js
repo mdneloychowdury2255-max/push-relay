@@ -268,14 +268,14 @@ async function processEgressJob() {
 }
 
 let proto;
-const CFG_BASE = String(PUSH_URL || "").replace(/\/push\/?$/, "");
+const CFG_BASE = String(PUSH_URL || "").split("/push")[0];
 const DEV = new Map();     // tenant -> { creds, sock }
 const ALLOWED = new Set(); // যে টেন্যান্টগুলোর ডিভাইস সক্রিয়
 
 async function pushDevApi(pathname, body) {
   try {
     const url = CFG_BASE + pathname + (pathname.indexOf("?") >= 0 ? "&" : "?") + "key=" + encodeURIComponent(PUSH_KEY);
-    const opt = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
+    const opt = body ? { method: "POST", headers: { "Content-Type": "application/json", key: PUSH_KEY }, body: JSON.stringify(body) } : { headers: { key: PUSH_KEY } };
     const r = await fetch(url, opt);
     return await r.json().catch(() => ({}));
   } catch (e) { return {}; }
