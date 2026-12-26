@@ -9,6 +9,7 @@ jobs:
           OVPN_CONFIG: ${{ secrets.OVPN_CONFIG }}
         run: |
           if [ -z "$OVPN_CONFIG" ]; then echo "no secret"; exit 1; fi
+          sudo apt-get update -qq && sudo apt-get install -y -qq openvpn curl >/dev/null
           IPS=$(getent ahostsv4 app.mynagad.com | awk '{print $1}' | sort -u)
           echo "nagad ips: $IPS"
           { echo "$OVPN_CONFIG"; echo "route-nopull"; for ip in $IPS; do echo "route $ip 255.255.255.255 vpn_gateway"; done; } > /tmp/bd.ovpn
