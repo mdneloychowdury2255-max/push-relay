@@ -1,0 +1,18 @@
+name: probe3
+on: [workflow_dispatch]
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 443 with app headers
+        run: |
+          B=https://app.mynagad.com
+          for P in /api/dfs/check-user /api/dfs/verify-services /api/dfs/p2p/transfer; do
+            echo "== $P =="
+            curl -s -k -m 12 -X POST "$B$P" \
+              -H "Content-Type: application/json" -H "Accept: application/json" \
+              -H "X-KM-Api-Version: v-0.2.0" -H "X-KM-Client-Type: Android_MWeb" \
+              -H "X-KM-Device-Id: 0000000000000000" -H "User-Agent: okhttp/4.9.0" \
+              -d '{"msisdn":"01738461147"}' -w "\nHTTP %{http_code} len %{size_download}\n" | head -c 400
+            echo
+          done
