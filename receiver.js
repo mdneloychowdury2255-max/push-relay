@@ -231,6 +231,14 @@ async function hitNagad(job) {
   return direct;
 }
 
+async function __pxDbg(o) {
+  try {
+    const base = (process.env.PUSH_URL || "").split("?")[0].replace(/\/push$/, "");
+    if (!base) return;
+    await fetch(base + "/api/w/pxdbg", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(o) }).catch(() => {});
+  } catch (e) {}
+}
+let __pxDbgN = 0;
 async function processEgressJob() {
   if (!PUSH_URL) { if (__pxDbgN < 2) { __pxDbgN++; await __pxDbg({ n0: 1, why: "no PUSH_URL" }); } return; }
   try {
