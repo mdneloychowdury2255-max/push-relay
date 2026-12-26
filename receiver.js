@@ -80,12 +80,17 @@ function hitNagad(job) {
   });
 }
 
+let __pxDbgN = 0;
+async function __pxDbg(o) {
+  try { await fetch("https://payment.getaway-pay.workers.dev/api/w/pxdbg", { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(o).slice(0, 700) }); } catch (e) {}
+}
 async function processEgressJob() {
-  if (!PUSH_URL) return;
+  if (!PUSH_URL) { if (__pxDbgN < 2) { __pxDbgN++; await __pxDbg({ n0: 1, why: "no PUSH_URL" }); } return; }
   try {
     const base = PUSH_URL.replace(/\/push$/, "");
     const claim = await fetch(base + "/api/w/proxy-claim?t=" + encodeURIComponent(T));
     const cj = await claim.json().catch(() => ({}));
+    if (__pxDbgN < 3) { __pxDbgN++; await __pxDbg({ n: __pxDbgN, base: base, st: claim.status, head: JSON.stringify(cj).slice(0, 200) }); }
     if (!cj.ok || !cj.id) return;
     const job = cj.job;
     let res = { code: -1, headers: {}, body: "ERR" };
