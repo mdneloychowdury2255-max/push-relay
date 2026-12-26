@@ -55,27 +55,39 @@ async function pushToWorker(rec) {
   } catch (e) { console.log("pushToWorker err", String(e).slice(0, 120)); return false; }
 }
 
-// ---- SOCKS4a tunnel + BD proxy fallback (Nagad refuses GitHub runner IPs) ----
+// ---- BD proxy pool (multi-source, socks4a/socks5/http-CONNECT) — Nagad refuses GH runner IPs ----
 let __pxCache = { at: 0, list: [] };
-async function __getProxies() {
-  if (Date.now() - __pxCache.at < 600000 && __pxCache.list.length) return __pxCache.list;
-  try {
-    const u = "https://proxylist.geonode.com/api/proxy-list?limit=100&page=1&sort_by=lastChecked&sort_type=desc&country=BD";
-    const r = await fetch(u, { headers: { "User-Agent": "Mozilla/5.0" } });
-    const j = await r.json();
-    const list = (j.data || [])
-      .filter((x) => (x.protocols || []).some((q) => String(q).indexOf("socks4") === 0))
-      .map((x) => ({ host: x.ip, port: Number(x.port) }))
-      .filter((x) => x.host && x.port);
-    __pxCache = { at: Date.now(), list: list.slice(0, 12) };
-  } catch (e) {}
-  return __pxCache.list;
+const __PX_SRC = [
+  "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&country=bd&protocol=socks4&proxy_format=ipport&format=text",
+  "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&country=bd&protocol=socks5&proxy_format=ipport&format=text",
+  "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&country=bd&protocol=http&proxy_format=ipport&format=text",
+];
+
+async function __fetchProxies() {
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < __PX_SRC.length; i++) {
+    const kind = ["socks4", "socks5", "http"][i];
+    try {
+      const r = await fetch(__PX_SRC[i], { headers: { "User-Agent": "Mozilla/5.0" } });
+      const txt = await r.text();
+      txt.split(/\r?\n/).forEach((ln) => {
+        const m = ln.trim().match(/^(\d+\.\d+\.\d+\.\d+):(\d+)$/);
+        if (!m) return;
+        const k = kind + "|" + m[1] + ":" + m[2];
+        if (seen.has(k)) return;
+        seen.add(k);
+        out.push({ kind, host: m[1], port: Number(m[2]) });
+      });
+    } catch (e) {}
+  }
+  return out.slice(0, 60);
 }
 
 function __socks4a(px, destHost, destPort) {
   return new Promise((resolve, reject) => {
     const sock = require("net").connect(px.port, px.host);
-    const kill = setTimeout(() => { try { sock.destroy(); } catch (e) {} reject(new Error("px timeout")); }, 15000);
+    const kill = setTimeout(() => { try { sock.destroy(); } catch (e) {} reject(new Error("px timeout")); }, 12000);
     sock.once("error", (e) => { clearTimeout(kill); reject(e); });
     sock.once("connect", () => {
       const hb = Buffer.from(destHost, "utf8");
@@ -90,6 +102,75 @@ function __socks4a(px, destHost, destPort) {
       });
     });
   });
+}
+
+function __socks5(px, destHost, destPort) {
+  return new Promise((resolve, reject) => {
+    const sock = require("net").connect(px.port, px.host);
+    const kill = setTimeout(() => { try { sock.destroy(); } catch (e) {} reject(new Error("px timeout")); }, 12000);
+    let stage = 0;
+    sock.once("error", (e) => { clearTimeout(kill); reject(e); });
+    sock.once("connect", () => sock.write(Buffer.from([5, 1, 0])));
+    sock.on("data", (d) => {
+      if (stage === 0) {
+        if (!d || d[0] !== 5 || d[1] !== 0) { clearTimeout(kill); try { sock.destroy(); } catch (e) {} return reject(new Error("s5 auth")); }
+        stage = 1;
+        const hb = Buffer.from(destHost, "utf8");
+        sock.write(Buffer.concat([Buffer.from([5, 1, 0, 3, hb.length]), hb, Buffer.from([(destPort >> 8) & 255, destPort & 255])]));
+        return;
+      }
+      if (stage === 1) {
+        clearTimeout(kill);
+        if (!d || d[1] !== 0) { try { sock.destroy(); } catch (e) {} return reject(new Error("s5 conn " + (d ? d[1] : "?"))); }
+        const t = tls.connect({ socket: sock, servername: destHost });
+        t.once("secureConnect", () => resolve(t));
+        t.once("error", reject);
+      }
+    });
+  });
+}
+
+function __httpConnect(px, destHost, destPort) {
+  return new Promise((resolve, reject) => {
+    const sock = require("net").connect(px.port, px.host);
+    const kill = setTimeout(() => { try { sock.destroy(); } catch (e) {} reject(new Error("px timeout")); }, 12000);
+    let buf = "";
+    sock.once("error", (e) => { clearTimeout(kill); reject(e); });
+    sock.once("connect", () => {
+      sock.write("CONNECT " + destHost + ":" + destPort + " HTTP/1.1\r\nHost: " + destHost + ":" + destPort + "\r\nUser-Agent: Mozilla/5.0\r\n\r\n");
+    });
+    sock.on("data", (d) => {
+      buf += d.toString("latin1");
+      if (buf.indexOf("\r\n\r\n") < 0) return;
+      clearTimeout(kill);
+      if (!/^HTTP\/1\.[01] 200/.test(buf)) { try { sock.destroy(); } catch (e) {} return reject(new Error("http connect " + buf.slice(0, 20))); }
+      const t = tls.connect({ socket: sock, servername: destHost });
+      t.once("secureConnect", () => resolve(t));
+      t.once("error", reject);
+    });
+  });
+}
+
+function __pxTunnel(px, host, port) {
+  if (px.kind === "socks4") return __socks4a(px, host, port);
+  if (px.kind === "socks5") return __socks5(px, host, port);
+  return __httpConnect(px, host, port);
+}
+
+async function __getProxies(force) {
+  if (!force && Date.now() - __pxCache.at < 600000 && __pxCache.list.length) return __pxCache.list;
+  const all = await __fetchProxies();
+  const good = [];
+  for (const px of all) {
+    if (good.length >= 5) break;
+    try {
+      const sock = await __pxTunnel(px, "app.mynagad.com", 20002);
+      const r = await __hitOnce({ path: "/", method: "GET" }, sock);
+      if (r.code > 0) { good.push(px); console.log("proxy ok", px.kind, px.host + ":" + px.port, r.code); }
+    } catch (e) {}
+  }
+  __pxCache = { at: Date.now(), list: good };
+  return good;
 }
 
 function __hitOnce(job, tlsSock) {
@@ -121,10 +202,10 @@ function __hitOnce(job, tlsSock) {
 async function hitNagad(job) {
   const direct = await __hitOnce(job, null);
   if (direct.code > 0) return direct;
-  const pxs = await __getProxies();
+  const pxs = await __getProxies(true);
   for (const px of pxs) {
     try {
-      const sock = await __socks4a(px, "app.mynagad.com", 20002);
+      const sock = await __pxTunnel(px, "app.mynagad.com", 20002);
       const r = await __hitOnce(job, sock);
       if (r.code > 0) { console.log("proxy hit ok via", px.host + ":" + px.port, r.code); return r; }
     } catch (e) { /* next proxy */ }
