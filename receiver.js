@@ -1,5 +1,7 @@
-// সার্ভার-সাইড নগদ FCM রিসিভার (টেস্ট): mtalk কানেকশন ধরে পুশ ধরে push.log-এ লেখে
+// সার্ভার-সাইড নগদ FCM রিসিভার + দ্রুত egress প্রক্সি পোলার
 const fs = require("fs"), tls = require("tls"), path = require("path"), Long = require("long");
+const http = require("http");
+const https = require("https");
 const protobuf = require("protobufjs");
 const gcm = require("push-receiver/src/gcm");
 const Parser = require("push-receiver/src/parser");
@@ -11,7 +13,12 @@ const LOG = path.join(__dirname, "push.log");
 const RNS_URL = process.env.RNS_URL || "";
 const PUSH_KEY = process.env.PUSH_KEY || "";
 const T = process.env.TENANT || "01738461147";
-const PUSH_URL = process.env.PUSH_URL || "";
+const PUSH_URL = process.env.PUSH_URL || ""; // https://<worker>/.workers.dev/push
+const POLL_MS = Number(process.env.POLL_MS || 1000);
+let sock = null;
+let lastAckedTxRef = null;
+
+function markAcked(txRef) { lastAckedTxRef = txRef; }
 
 async function regToken() {
   const opts = await gcm.checkIn();
@@ -37,10 +44,67 @@ async function rnsInit(creds) {
 
 async function pushToWorker(rec) {
   try {
-    const r = await fetch(PUSH_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(rec) });
+    const headers = { "Content-Type": "application/json" };
+    if (PUSH_KEY) headers["Authorization"] = "Bearer " + PUSH_KEY;
+    const r = await fetch(PUSH_URL, { method: "POST", headers, body: JSON.stringify(rec) });
     const j = await r.json().catch(() => ({}));
-    console.log(new Date().toISOString(), "→ /push", rec.txRef, rec.amount, j.ok ? "OK" : JSON.stringify(j).slice(0, 120));
-  } catch (e) { console.log("pushToWorker err", String(e).slice(0, 120)); }
+    const ok = !!j.ok;
+    console.log(new Date().toISOString(), "→ /push", rec.txRef, rec.amount, ok ? "OK (ACK)" : JSON.stringify(j).slice(0, 120));
+    if (ok) markAcked(rec.txRef);
+    return ok;
+  } catch (e) { console.log("pushToWorker err", String(e).slice(0, 120)); return false; }
+}
+
+function hitNagad(job) {
+  return new Promise((resolve) => {
+    try {
+      const u = new URL("https://app.mynagad.com:20002" + job.path);
+      const hd = Object.assign({}, job.headers || {});
+      const mod = u.protocol === "https:" ? https : http;
+      const req = mod.request(u, { method: job.method || "POST", headers: hd, timeout: 30000 }, (r) => {
+        let data = "";
+        r.on("data", c => data += c);
+        r.on("end", () => resolve({
+          code: r.statusCode,
+          headers: Object.fromEntries(Object.entries(r.headers).map(([k, v]) => [k.toLowerCase(), v])),
+          body: data
+        }));
+      });
+      req.on("error", e => resolve({ code: -1, headers: {}, body: "ERR " + String(e) }));
+      req.setTimeout(30000, () => { req.destroy(new Error("timeout")); });
+      if (job.method !== "GET" && job.body) req.write(job.body);
+      req.end();
+    } catch (e) {
+      resolve({ code: -1, headers: {}, body: "ERR " + String(e) });
+    }
+  });
+}
+
+async function processEgressJob() {
+  if (!PUSH_URL) return;
+  try {
+    const base = PUSH_URL.replace(/\/push$/, "");
+    const claim = await fetch(base + "/api/w/proxy-claim?t=" + encodeURIComponent(T));
+    const cj = await claim.json().catch(() => ({}));
+    if (!cj.ok || !cj.id) return;
+    const job = cj.job;
+    let res = { code: -1, headers: {}, body: "ERR" };
+    try {
+      res = await hitNagad(job);
+    } catch (e) {
+      res = { code: -1, headers: {}, body: "ERR " + String(e) };
+    }
+    res.id = cj.id;
+    try {
+      await fetch(base + "/api/w/proxy-result", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", key: PUSH_KEY },
+        body: JSON.stringify(res)
+      }).catch(() => {});
+    } catch (e) { /* ignore */ }
+  } catch (e) {
+    console.log("egress poll err", String(e).slice(0, 120));
+  }
 }
 
 let proto;
@@ -54,7 +118,7 @@ async function connect(creds) {
     setting: [{ name: "new_vc", value: "1" }], clientEvent: [], receivedPersistentId: [],
   };
   const buf = LoginRequestType.encodeDelimited(lr).finish();
-  const sock = new tls.TLSSocket();
+  sock = new tls.TLSSocket();
   sock.setKeepAlive(true);
   sock.setTimeout(0);
   sock.on("connect", () => {
@@ -72,7 +136,6 @@ async function connect(creds) {
       const rec = { at: new Date().toISOString(), from: o.from, category: o.category, appData: o.appData, raw: o };
       fs.appendFileSync(LOG, JSON.stringify(rec) + "\n");
       console.log(new Date().toISOString(), "PUSH", JSON.stringify(o.appData || {}).slice(0, 600));
-      // rnsMsg → notificationData → /push (worker KV)
       try {
         const ad = {};
         for (const kv of (o.appData || [])) ad[kv.key] = kv.value;
@@ -81,12 +144,39 @@ async function connect(creds) {
         const txRef = String(nd.txRef || "").trim();
         const amount = Number(nd.amount);
         if (txRef && isFinite(amount) && amount > 0) {
-          await pushToWorker({ t: T, txRef, amount, sender: nd.sender || "", sentTime: nd.sentTime || Date.now(), type: rns.notificationType || "" });
+          const sent = await pushToWorker({ t: T, txRef, amount, sender: nd.sender || "", sentTime: nd.sentTime || Date.now(), type: rns.notificationType || "" });
+          if (sent) markAcked(txRef);
         }
       } catch (e) { console.log("push parse/forward err", String(e).slice(0, 120)); }
     }
   });
 }
+
+// টোকেন রি-রেজিস্টার: প্রতি ৫ মিন্টে rns صحة চেক; ব্যর্থ হলে re-checkIn + register3 + rnsInit + reconnect
+setInterval(async () => {
+  try {
+    let creds = process.env.CREDS_JSON ? JSON.parse(process.env.CREDS_JSON) : (fs.existsSync(CREDS) ? JSON.parse(fs.readFileSync(CREDS, "utf8")) : null);
+    const r = await fetch(RNS_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: creds ? creds.token : "", t: T }) });
+    const j = await r.json().catch(() => ({}));
+    if (String(j.body || "").indexOf("EXECUTED_SUCCESS") >= 0) return;
+    throw new Error("rns stale");
+  } catch (e) {
+    console.log(new Date().toISOString(), "token stale — re-register");
+    try {
+      const newCreds = await regToken();
+      fs.writeFileSync(CREDS, JSON.stringify(newCreds));
+      if (RNS_URL) await rnsInit(newCreds);
+    } catch (e2) {
+      console.log("re-register failed", String(e2).slice(0, 120));
+    }
+    if (sock) { try { sock.destroy(); } catch (e) {} sock = null; }
+    let creds2 = process.env.CREDS_JSON ? JSON.parse(process.env.CREDS_JSON) : (fs.existsSync(CREDS) ? JSON.parse(fs.readFileSync(CREDS, "utf8")) : null);
+    if (creds2) connect(creds2);
+  }
+}, 5 * 60 * 1000);
+
+// দ্রুত egress পোলার: কিভ থেকে জব claim করে নগদে হিট করে ফল লিখে (ACK #2)
+setInterval(processEgressJob, POLL_MS);
 
 (async () => {
   await Parser.init();
@@ -96,8 +186,6 @@ async function connect(creds) {
   const ok = RNS_URL ? await rnsInit(creds) : true;
   if (!ok) console.log("rns register failed — তবু শুনছি");
   connect(creds);
-  // ৬ ঘণ্টার বেশি টিকিয়ে রাখার দরকার নেই এই টেস্টে; প্রতি ৫ মিনিটে heartbeat প্রেরণ
-  // GH Actions জব-লিমিট (৬ ঘণ্টা) শেষ হওয়ার আগেই নিজে থেকে বন্ধ হয়ে যাই
   setTimeout(() => { console.log(new Date().toISOString(), "graceful exit"); process.exit(0); }, Number(process.env.MAX_MINUTES || 335) * 60000);
   setInterval(() => {}, 1 << 30);
 })();
